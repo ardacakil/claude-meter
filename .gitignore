@@ -1,0 +1,39 @@
+# The owner's usage data: the database and DuckDB's temporary files
+usage.duckdb
+*.duckdb
+*.duckdb.wal
+*.duckdb.tmp
+*.wal
+*.tmp
+
+# Each user's own settings (the repository ships settings.example.json; install.sh copies it)
+settings.json
+
+# The owner's working notes and instructions for his agent
+plan.md
+.hermes.md
+
+# Backups of the database and of earlier code versions
+backups/
+
+# Temporary folders of the tests
+test_tmp/
+retro/tmp/
+
+# Screenshots (of the owner's provider accounts and of his menu bar)
+Screenshot*.png
+astra cost .png
+openai spending last 24h.png
+
+# The owner's own tests: they need backups/ and his real database and figures. Everyone else runs
+# tests/test_public.py, which needs nothing outside the repository.
+tests/test_step*.py
+tests/test_one_meter.py
+
+# The retro build folder: its test needs backups/; its notes, results and samples hold the owner's paths and figures
+retro/
+
+# Python and macOS clutter
+__pycache__/
+*.pyc
+.DS_Store

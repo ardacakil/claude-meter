@@ -1,0 +1,4 @@
+price_key,usd_input,usd_write_5m,usd_write_1h,usd_cache_read,usd_output,counted,read_on,source
+test-model-a,2,2.5,4,0.2,10,yes,2026-12-18,made up for the tests
+test-model-b,1,1.25,2,0.1,5,yes,2026-12-18,made up for the tests
+test-model-off,3,3.75,6,0.3,15,no,2026-12-18,made up for the tests

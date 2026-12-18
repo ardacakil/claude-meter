@@ -1,0 +1,3 @@
+hermes_model,price_key,note
+tm-a,test-model-a,made-up Hermes short name for test-model-a
+test-model-b,test-model-b,a Hermes model is priced only through this file: the same name maps to itself

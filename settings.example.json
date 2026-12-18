@@ -1,0 +1,11 @@
+{
+  "look": "wheels",
+  "interval": 1.5,
+  "sources": {
+    "claude_code": true,
+    "hermes": true
+  },
+  "claude_code_folder": "~/.claude/projects",
+  "hermes_db": "~/.hermes/state.db",
+  "duckdb_path": ""
+}

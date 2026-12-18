@@ -1,0 +1,7 @@
+hermes_model,price_key,note
+fable,claude-fable-5-2,Hermes short name for Claude Fable 5.2
+claude-fable-5-2[1m],claude-fable-5-2,Fable 5.2 with the 1 million token context; priced as the base model
+claude-opus-5-5,claude-opus-5-5,same name in prices.csv
+claude-opus-5-5[1m],claude-opus-5-5,Opus 5.5 with the 1 million token context; priced as the base model
+gpt-5.6-sol,gpt-5.6-sol,OpenAI model; both cache write columns in prices.csv hold the 30 minute price (the user's decision 2026-12-18: it matches the OpenAI bill); the 12 hour price on the page is 12.50; requests up to 272000 input tokens
+gpt-6-astra,gpt-6-astra,OpenAI model; both cache write columns in prices.csv hold the 30 minute price (the user's decision 2026-12-18: it matches the OpenAI bill); the 12 hour price on the page is 25; requests up to 272000 input tokens
