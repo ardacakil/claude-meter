@@ -5,3 +5,10 @@ claude-opus-5-5,claude-opus-5-5,same name in prices.csv
 claude-opus-5-5[1m],claude-opus-5-5,Opus 5.5 with the 1 million token context; priced as the base model
 gpt-5.6-sol,gpt-5.6-sol,OpenAI model; both cache write columns in prices.csv hold the 30 minute price (the user's decision 2026-12-18: it matches the OpenAI bill); the 12 hour price on the page is 12.50; requests up to 272000 input tokens
 gpt-6-astra,gpt-6-astra,OpenAI model; both cache write columns in prices.csv hold the 30 minute price (the user's decision 2026-12-18: it matches the OpenAI bill); the 12 hour price on the page is 25; requests up to 272000 input tokens
+claude-haiku-5-5,claude-haiku-5-5,same name in prices.csv; the over 100000 token price cannot be applied to Hermes (no data per response)
+haiku,claude-haiku-5-5,Hermes short name for Claude Haiku 5.5
+sonnet,claude-sonnet-5-5,Hermes short name; assumed to be Claude Sonnet 5.5 (the newest Sonnet; not confirmed from a response)
+claude-sonnet-5-5,claude-sonnet-5-5,same name in prices.csv
+claude-sonnet-5-5[1m],claude-sonnet-5-5,Sonnet 5.5 with the 1 million token context; priced as the base model
+claude-sonnet-5,claude-sonnet-5,same name in prices.csv
+claude-sonnet-5[1m],claude-sonnet-5,Sonnet 5 with the 1 million token context; priced as the base model

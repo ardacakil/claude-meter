@@ -5,3 +5,5 @@ claude-haiku-5-5,0.10,0.125,0.20,0.01,0.50,yes,2026-12-18,https://platform.claud
 claude-haiku-5-5:over100k,0.50,0.625,1,0.05,2.50,yes,2026-12-18,https://platform.claude.com/docs/en/about-claude/pricing
 gpt-5.6-sol,5,6.25,6.25,0.50,30,yes,2026-12-18,https://developers.openai.com/api/docs/pricing
 gpt-6-astra,10,12.50,12.50,1,50,yes,2026-12-18,https://developers.openai.com/api/docs/pricing
+claude-sonnet-5-5,2,2.50,4,0.10,10,yes,2026-12-19,https://platform.claude.com/docs/en/about-claude/pricing
+claude-sonnet-5,2,2.50,4,0.20,10,yes,2026-12-19,https://platform.claude.com/docs/en/about-claude/pricing
