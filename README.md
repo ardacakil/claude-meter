@@ -5,6 +5,7 @@
 claude-meter is an item in the Mac menu bar that shows what your use of Claude Code and Hermes Agent this week would cost at API prices.
 It counts up like the price counter on a fuel pump: when a response finishes, the figure rolls up from the old amount to the new one in about one second.
 It reads only files on your own Mac and works out the dollars itself, from a price list you keep.
+There is also a version for Linux (Xubuntu), text only, without the digit wheels: see section 12.
 
 It has two looks, chosen in the dropdown. The digit wheels look draws the figure as wheels that roll upward (this picture shows a made-up figure):
 
@@ -79,10 +80,13 @@ The counter moves once per finished response, not per token: neither source reco
 
 - It reads two local sources and changes neither. The transcripts are opened for reading only. `state.db` is opened in SQLite's read-only mode (`mode=ro`).
 - It makes no network requests and sends nothing anywhere. All its results stay in `usage.duckdb` in the project folder.
+- The Linux front end (`linux/claude-meter-linux.py`) and the Linux install check (`linux/install_linux.sh`) make no network request either. The status file of the background counter, `status.json`, stays in the project folder.
 - SwiftBar, the menu bar app that shows the item, is a separate program with its own updater. That updater is SwiftBar's, not part of this project.
 - One detail: when SQLite reads `state.db` in read-only mode while Hermes is writing to it, it opens the helper files `state.db-shm` and `state.db-wal` for reading and writing. That is how SQLite reads a database in write-ahead mode. The data file itself is opened read-only.
 
 ## 4. Requirements and install (macOS)
+
+On Linux, read section 12 instead.
 
 You need:
 
@@ -103,7 +107,7 @@ Install:
 
 If you want it after every restart, switch on SwiftBar's start at login. Keep `plugin/` directly inside the project folder: the plugin looks for `usage_check.py` one folder above its own.
 
-**Where `duckdb` is looked for**, in this order: `duckdb_path` in `settings.json`, else the environment variable `CLAUDE_METER_DUCKDB`; then `~/.local/bin/duckdb`, `/opt/homebrew/bin/duckdb`, `/usr/local/bin/duckdb`; then the `PATH`. When none is found, the counter stops with one line that says so, and the dropdown shows it as a "Meter problem".
+**Where `duckdb` is looked for**, in this order: `duckdb_path` in `settings.json`, else the environment variable `CLAUDE_METER_DUCKDB`; then `~/.local/bin/duckdb`, `~/.duckdb/cli/latest/duckdb`, `/opt/homebrew/bin/duckdb`, `/usr/local/bin/duckdb`; then the `PATH`. When none is found, the counter stops with one line that says so, and the dropdown shows it as a "Meter problem".
 
 **The settings file** is `settings.json` in the project folder. Each user has his own; the repository ships `settings.example.json`, which `install.sh` copies.
 
@@ -318,7 +322,7 @@ for line in counter.stdout:          # one JSON object per line
         print("this week: $%.2f%s (%d hours left)" % (d["usd"], mark, d["hours_left"]), flush=True)
 ```
 
-Saved as `week_dollars.py` and run from the project folder with `python3 week_dollars.py --db copy.duckdb`, it prints lines like `this week: $100.00 (158 hours left)`. The `--watch` child stops by itself when your program exits. Other ideas: a front end for Linux, or a small web page served on your own machine. Note that `"ok": false` can come with good figures when only Hermes failed.
+Saved as `week_dollars.py` and run from the project folder with `python3 week_dollars.py --db copy.duckdb`, it prints lines like `this week: $100.00 (158 hours left)`. The `--watch` child stops by itself when your program exits. The Linux front end, `linux/claude-meter-linux.py` (section 12), is one more example; another idea is a small web page served on your own machine. Note that `"ok": false` can come with good figures when only Hermes failed.
 
 **Another source of usage.** All of it is in `usage_check.py`:
 
@@ -327,7 +331,7 @@ Saved as `week_dollars.py` and run from the project folder with `python3 week_do
 - Totals: the views in `VIEWS_BODY` (`weeks`, `current_week`) have one column per source (`usd_claude_code`, `usd_hermes`); the total `usd` already includes every source. A new per-source column also needs `status()`, the `EMPTY` list, the `sources` setting, and the dropdown lines in the plugin.
 - Watching: `run_watch()` refreshes only when it sees a change. Add a look at the new source (as `file_sig()` for `state.db`), or its new usage waits for another change.
 - Checks: `check()` would need to take the new source into account too.
-- Keep the rules in section 12: read-only, no network.
+- Keep the rules in section 13: read-only, no network.
 
 **Another model.** Add a row to `prices.csv` with the prices from the provider's page and the date. For a Hermes model, also add a row to `model_names.csv` that maps Hermes's name to the `price_key`. No code change is needed.
 
@@ -343,9 +347,21 @@ It needs nothing outside the repository except Python and `duckdb`, and opens no
 
 It covers: totals equal tokens times prices by hand; each response counted once; a second refresh changes nothing; the Friday 06:00 boundary; Hermes increases; a model with `counted` = `no`; a model without a price; each source switched off and on; a source not installed; a check agrees with the counter; the plugin prints a valid menu in both looks. It prints PASS or FAIL per line and exits with code 0 when all pass (about one minute).
 
+The Linux part has its own test:
+
+```
+python3 tests/test_linux.py
+```
+
+Part A: the counter `usage_check.py` (no macOS-only module or command; `duckdb` found at `~/.duckdb/cli/latest/duckdb`; the fixture figures equal the sums by hand under every Python found; time zones; locales). Part B: the terminal commands `status`, `watch` and `set-source`. Part C: `serve`, `genmon`, `count-once` and `print-unit`. Part D: the install check (`install.sh` and `linux/install_linux.sh`) with made-up programs standing in for Linux's (`uname`, `dpkg-query`, `systemctl`, `xfce4-panel` and others), and the output of `install.sh` on macOS unchanged. Part E: this README against the programs (section numbers, commands and options, the lines the installer prints, the places searched for `duckdb`, environment variables, exit codes).
+Name parts to run only those: `python3 tests/test_linux.py C D`. It works in `test_tmp/linux`, one folder per part, removed when the part passes, and opens nothing in `~/.claude` or `~/.hermes`.
+It has been run on macOS only, never on Linux (section 11). A run of all parts took 68 seconds on a Mac, 226 checks (2026-12-19).
+
 ## 11. Known limits and to do
 
-- **Mac only for now.** SwiftBar is for the Mac. An adaptation for Linux (Xubuntu) would replace only the thin plugin layer; check that the `duckdb` program there has the time zone part built in; and set the paths of the interpreter and of `duckdb`.
+- **The Linux part has not been run on real Linux yet.** As of 2026-12-19 it was tested only on a Mac, with made-up programs (`uname`, `dpkg-query`, `systemctl`, `xfce4-panel`, `xfce4-terminal`) standing in for Linux's and a made-up home folder. So these are not confirmed: what the real `dpkg-query` answers for `xfce4-genmon-plugin`; that the real panel plugin shows the output and the tooltip as expected and splits the Command and the click command as expected (the version Ubuntu ships may be older than the source that was read); the names Generic Monitor, Label and Period in the panel's windows; that systemd starts the unit and keeps it running with lingering; that the `duckdb` program for Linux has the time zone part built in.
+- **No digit wheels on Linux.** The terminal and the panel item show the figure as text.
+- **One meter per machine.** Each computer counts and shows only its own usage (section 12). One figure across machines is not built.
 - **The digit wheels picture's size cannot be adjusted yet.** Its size in the menu bar relies on the picture being marked as double resolution, which SwiftBar's documentation does not promise.
 - **No DeepSeek prices** in `prices.csv` yet. DeepSeek usage, if any, is counted without dollars.
 - **A real change of week at Friday 06:00 has not been watched yet.** It was tested with a pretend time only.
@@ -355,7 +371,88 @@ It covers: totals equal tokens times prices by hand; each response counted once;
 - **The first week is incomplete.** The first run reads only the last 7 days, so the week it starts in is marked incomplete.
 - **Sliding digits** in the text look are not built; the digit wheels look rolls instead.
 
-## 12. Contributing
+## 12. Linux (Xubuntu)
+
+The Linux part has not been run on real Linux yet: it was tested only on a Mac, with made-up programs standing in for Linux's (section 11).
+
+**What you get.** The same counting and the same figures: `usage_check.py` counts, and the text comes from the Mac plugin, with "on this Mac" read as "on this computer".
+A terminal command, `linux/claude-meter-linux.py`, that shows the week figure and its details, once or as a line that stays and updates.
+An item in the Xfce panel, through the Generic Monitor plugin: text only. It shows the week figure; its tooltip shows the details. With `xfce4-terminal` on the `PATH`, a click on it opens a terminal window that shows `status` and stays open.
+A background counter that runs as a service of your user, also with nobody logged in. This is what counts an agent that runs all day on a machine without a screen.
+Not on Linux: the digit wheels look, and the dropdown's clickable lines. To switch a source, use `set-source` (below). Instead of "Check now", run `usage_check.py` without options (section 7).
+
+**What you need:**
+
+- **python3, 3.8 or newer.** Only the standard library is used. When it is missing, the installer prints `sudo apt install python3`.
+- **The DuckDB command line program**, `duckdb`. duckdb.org gives this install line: `curl https://install.duckdb.org | bash`. It downloads a script from duckdb.org and runs it: this is the one download, made by you, not by the meter. The script puts the program at `~/.duckdb/cli/<version>/duckdb`, links `~/.duckdb/cli/latest` to it, and links `~/.local/bin/duckdb` only when `~/.local/bin` already exists. The meter looks at both places (section 4). The other way: put the `duckdb` program at `~/.local/bin/duckdb` yourself. The meter was tested with version 2.0.1, on macOS only.
+- **For the panel item:** the Xfce panel and the package `xfce4-genmon-plugin`. The package `xubuntu-desktop` of Ubuntu 26.04 neither depends on it nor recommends it (packages.ubuntu.com), so a Xubuntu install may not have it. Install it with `sudo apt install xfce4-genmon-plugin`.
+- **For the background counter:** systemd's `systemctl` and `loginctl`.
+- Claude Code, Hermes Agent, or both. A source that is not on this computer counts as zero.
+
+**Install:**
+
+1. Clone the repository anywhere, for example to `/home/you/claude-meter`, and go into its folder.
+2. Run `./install.sh`. On Linux it hands over at once to `linux/install_linux.sh`. It installs nothing, calls no `sudo`, makes no network request and starts no service. It writes only `settings.json` (created from `settings.example.json` when missing, an existing one is kept) and, through the first count, `usage.duckdb`. It changes no file mode: every line it prints to run the program starts with the full path of `python3`. It can be run again. It prints the system's name, then checks Python, `duckdb`, the two sources, the Xfce panel, the Generic Monitor plugin (asked of `dpkg-query`, which only reads) and `systemctl` (only looked up, never started). It counts once and prints this week's figure, then the steps left by hand. Exit code 1 when Python 3.8 or newer or `duckdb` is missing, or the first count did not run; a missing source, panel, plugin or `systemctl` only prints a note.
+3. The steps by hand. The installer prints them with your own folder and Python filled in; here they are with the folder `/home/you/claude-meter` and the Python `/usr/bin/python3`.
+
+In a terminal: the week figure and its details, or a line that stays and updates (Ctrl-C stops it):
+
+```
+/usr/bin/python3 /home/you/claude-meter/linux/claude-meter-linux.py status
+/usr/bin/python3 /home/you/claude-meter/linux/claude-meter-linux.py watch
+```
+
+The background counter: run these five lines, one after the other:
+
+```
+mkdir -p ~/.config/systemd/user
+/usr/bin/python3 /home/you/claude-meter/linux/claude-meter-linux.py print-unit > ~/.config/systemd/user/claude-meter.service
+systemctl --user daemon-reload
+systemctl --user enable --now claude-meter.service
+loginctl enable-linger
+```
+
+To look at it:
+
+```
+systemctl --user status claude-meter.service
+```
+
+The panel item: right-click the panel, Panel, Add New Items, choose Generic Monitor, Add. Right-click the new item, Properties; put this into the Command field:
+
+```
+/usr/bin/python3 /home/you/claude-meter/linux/claude-meter-linux.py genmon
+```
+
+Switch the Label off; set the Period to 5 seconds.
+Without `systemctl`, the installer prints instead a line that starts the background counter by hand (it stops when the computer restarts): `nohup /usr/bin/python3 /home/you/claude-meter/linux/claude-meter-linux.py serve >/dev/null 2>&1 &`.
+
+**The background counter** is `claude-meter-linux.py serve`. It starts the one `usage_check.py --watch` and writes every figure to the status file, `status.json` in the project folder, always whole (first `status.json.tmp`, then a rename). Only one serve runs per status file: it holds `status.json.lock`, and a second one exits with code 1. When it is stopped, it removes the status file. When its counter exits by itself, it starts it again after 5 seconds. `print-unit` prints a systemd user unit that runs `serve` from this folder; the five lines above save it as `~/.config/systemd/user/claude-meter.service` and start it. `loginctl enable-linger` lets your user's services run from boot and after you log out, so it counts with nobody logged in. To stop it for good: `systemctl --user disable --now claude-meter.service`. After moving the project folder, stop it that way and run the five lines again: the unit holds the full paths.
+Without the background counter, the panel item counts by itself: when the status file is missing or more than 30 seconds old, it starts one count in the background and shows the last figure meanwhile (`$-.--` before the first). It starts at most one count per 30 seconds, and never one while a background counter runs.
+
+**The commands** of `linux/claude-meter-linux.py`. They can run from any folder; here from the project folder:
+
+- `status`: count once and show the week figure, then the detail lines. `--short`: only the week figure, one line (for a shell prompt or another script). `--json`: the counter's JSON line, unchanged.
+  `python3 linux/claude-meter-linux.py status --short`
+- `watch`: stay running and show the week figure whenever it changes, one line rewritten in place in a terminal. Ctrl-C stops it.
+  `python3 linux/claude-meter-linux.py watch`
+- `set-source`: switch a source (`claude_code` or `hermes`) `on` or `off`. It rewrites the settings file and keeps its other keys.
+  `python3 linux/claude-meter-linux.py set-source hermes off`
+- `serve`: the background counter (above). SIGTERM, SIGINT and a hangup of its terminal stop it; started with `nohup`, a hangup does not.
+  `python3 linux/claude-meter-linux.py serve`
+- `genmon`: the text for the Generic Monitor plugin: reads the status file and returns at once. `--no-click`: no click command in the output.
+  `python3 linux/claude-meter-linux.py genmon --no-click`
+- `print-unit`: print a systemd user unit that runs `serve` from this folder. It writes no file and starts nothing. Only the options on its own command line go into the unit, not environment variables.
+  `python3 linux/claude-meter-linux.py print-unit`
+
+`count-once` is started by `genmon`; it is not for you to run.
+Every command takes `--db`, `--root`, `--hermes-db`, `--prices`, `--model-names` and `--settings`, as `usage_check.py` does (section 7). `watch`, `serve` and `print-unit` also take `--interval`; `serve`, `genmon` and `print-unit` also take `--status-file`.
+**Environment variables**, used when the option is not given (an option wins): `CLAUDE_METER_DB`, `CLAUDE_METER_ROOT`, `CLAUDE_METER_HERMES_DB`, `CLAUDE_METER_PRICES`, `CLAUDE_METER_MODEL_NAMES`, `CLAUDE_METER_SETTINGS`, `CLAUDE_METER_INTERVAL`, and `CLAUDE_METER_STATUS` for the status file. `CLAUDE_METER_DUCKDB` names the `duckdb` program (section 4).
+**Exit codes**: 0 ok; 1 the counter reported a problem or did not run (the text is still printed), another serve already runs, or print-unit cannot write a path safely; 2 wrong usage; 130 Ctrl-C during `status`. `genmon` always exits 0: a problem is shown by the warning sign and the tooltip.
+
+**Two machines.** Each machine counts only its own usage and shows only its own figure. One combined figure across machines is not built.
+
+## 13. Contributing
 
 - Never write to the two sources. `~/.claude` and `~/.hermes` are read-only; open `state.db` in read-only mode only.
 - No network requests. The meter sends nothing about its user anywhere.
@@ -363,6 +460,6 @@ It covers: totals equal tokens times prices by hand; each response counted once;
 - Count each Claude Code response once, by message id. Never estimate tokens from text length.
 - Tests run on copies and made-up data in a temporary folder, never on the real database or sources. Back up `usage.duckdb` before changing its tables.
 
-## 13. License
+## 14. License
 
 MIT. See `LICENSE`.

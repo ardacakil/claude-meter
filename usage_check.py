@@ -81,9 +81,12 @@ SETTINGS = os.path.abspath(args.settings or os.environ.get("CLAUDE_METER_SETTING
 # "hermes": true/false} (missing or not true/false means on), claude_code_folder, hermes_db, duckdb_path. A missing
 # or broken file means the defaults; the plugin reports a broken file. Options on the command line win.
 DEFAULT_ROOT, DEFAULT_HERMES_DB = "~/.claude/projects", "~/.hermes/state.db"
-DUCKDB_PLACES = ["~/.local/bin/duckdb", "/opt/homebrew/bin/duckdb", "/usr/local/bin/duckdb"]
-DUCKDB_HELP = ("duckdb program not found: install the DuckDB command line program from duckdb.org at "
-               "~/.local/bin/duckdb (or set duckdb_path in settings.json)")   # the search order: find_duckdb()
+# ~/.duckdb/cli/latest/duckdb is where the install script of duckdb.org puts the program; it links
+# ~/.local/bin/duckdb only when ~/.local/bin already exists, so on a new Linux install it may be the only place
+DUCKDB_PLACES = ["~/.local/bin/duckdb", "~/.duckdb/cli/latest/duckdb", "/opt/homebrew/bin/duckdb",
+                 "/usr/local/bin/duckdb"]
+DUCKDB_HELP = ("duckdb program not found: install the DuckDB command line program from duckdb.org (its install "
+               "script puts it at ~/.duckdb/cli/latest/duckdb) or set duckdb_path in settings.json")  # order: find_duckdb()
 
 
 def load_settings():
@@ -97,7 +100,8 @@ def load_settings():
 
 def find_duckdb(s):
     """-> (path of the duckdb program, None) or (None, problem). Order: duckdb_path in settings.json or
-    CLAUDE_METER_DUCKDB, ~/.local/bin/duckdb, /opt/homebrew/bin/duckdb, /usr/local/bin/duckdb, then PATH."""
+    CLAUDE_METER_DUCKDB, ~/.local/bin/duckdb, ~/.duckdb/cli/latest/duckdb, /opt/homebrew/bin/duckdb,
+    /usr/local/bin/duckdb, then PATH."""
     for name, given in (("duckdb_path in " + SETTINGS, s.get("duckdb_path")),
                         ("CLAUDE_METER_DUCKDB", os.environ.get("CLAUDE_METER_DUCKDB"))):
         if isinstance(given, str) and given.strip():
@@ -127,7 +131,7 @@ def apply_settings():
 
 
 def sources_state():
-    """-> {"claude_code": {"on": .., "found": ..}, "hermes": {...}}; found: the folder / file exists on this Mac."""
+    """-> {"claude_code": {"on": .., "found": ..}, "hermes": {...}}; found: the folder / file exists on this computer."""
     return {"claude_code": {"on": SOURCES["claude_code"], "found": os.path.isdir(ROOT)},
             "hermes": {"on": SOURCES["hermes"], "found": os.path.isfile(HERMES_DB)}}
 
@@ -467,7 +471,7 @@ def read_hermes():
     t_read = time.time()
     HERMES_ERROR = None
     if not os.path.isfile(HERMES_DB):
-        return t_read, []        # Hermes not installed on this Mac: nothing to count, not an error
+        return t_read, []        # Hermes not installed on this computer: nothing to count, not an error
     try:
         con = sqlite3.connect(uri, uri=True)
         try:

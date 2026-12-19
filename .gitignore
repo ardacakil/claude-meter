@@ -9,9 +9,16 @@ usage.duckdb
 # Each user's own settings (the repository ships settings.example.json; install.sh copies it)
 settings.json
 
+# The status file of the Linux background counter and its locks (status.json.tmp: see *.tmp above)
+status.json
+status.json.lock
+status.json.count.lock
+
 # The owner's working notes and instructions for his agent
 plan.md
 .hermes.md
+docs/linux_plan.md
+docs/linux_report.md
 
 # Backups of the database and of earlier code versions
 backups/

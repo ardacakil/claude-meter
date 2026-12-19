@@ -1,7 +1,9 @@
 #!/bin/bash
 # claude-meter install check. Installs nothing and needs no sudo; safe to run again.
-# It checks macOS, Python 3, the duckdb program and SwiftBar, makes the plugin executable, creates settings.json
+# On macOS it checks Python 3, the duckdb program and SwiftBar, makes the plugin executable, creates settings.json
 # when missing (from settings.example.json), counts once and prints this week's figure, then the manual steps.
+# On Linux (Xubuntu) it hands over to linux/install_linux.sh at once (the same kind of check for a terminal
+# command, the Xfce panel item and the background counter; it changes no file mode). Other systems: it stops.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE" || exit 1
@@ -9,9 +11,12 @@ PROBLEMS=0
 say() { printf '%s\n' "$*"; }
 bad() { printf 'PROBLEM: %s\n' "$*"; PROBLEMS=$((PROBLEMS + 1)); }
 
-# 1. macOS
-if [ "$(uname -s)" != "Darwin" ]; then
-    say "This meter is for macOS (SwiftBar runs only there). Stopping."; exit 1
+# 1. the system: macOS goes on here; Linux hands over to linux/install_linux.sh; anything else stops
+SYSTEM="$(uname -s)"
+if [ "$SYSTEM" = "Linux" ]; then
+    exec bash "$HERE/linux/install_linux.sh" "$@"
+elif [ "$SYSTEM" != "Darwin" ]; then
+    say "This meter runs on macOS (with SwiftBar) and on Linux (Xubuntu); this system is '$SYSTEM'. Stopping."; exit 1
 fi
 say "macOS $(sw_vers -productVersion 2>/dev/null)"
 
@@ -33,7 +38,7 @@ fi
 
 # 3. duckdb, in the order usage_check.py searches (settings.json duckdb_path and CLAUDE_METER_DUCKDB come first)
 DUCKDB=""
-for p in "${CLAUDE_METER_DUCKDB:-}" "$HOME/.local/bin/duckdb" /opt/homebrew/bin/duckdb /usr/local/bin/duckdb "$(command -v duckdb 2>/dev/null)"; do
+for p in "${CLAUDE_METER_DUCKDB:-}" "$HOME/.local/bin/duckdb" "$HOME/.duckdb/cli/latest/duckdb" /opt/homebrew/bin/duckdb /usr/local/bin/duckdb "$(command -v duckdb 2>/dev/null)"; do
     if [ -n "$p" ] && [ -x "$p" ] && [ -f "$p" ]; then DUCKDB="$p"; break; fi
 done
 if [ -n "$DUCKDB" ]; then
