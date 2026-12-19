@@ -52,7 +52,7 @@ The text look, and the dropdown, look like this (all figures made up):
 It counts two sources, and nothing else. Each can be switched off (section 5):
 
 - **Claude Code.** The transcripts under `~/.claude/projects` (every `.jsonl` file below it). Each response is counted once, by its message id. When the same message id appears on several lines, the line with the most output tokens is used. Files under a `subagents/` folder count as subagents; all others as main sessions. Tokens are never estimated from text length: only the token counts written in the transcripts are used.
-- **Hermes Agent.** The tables `sessions` and `session_model_usage` in `~/.hermes/state.db`. Hermes keeps running totals per session and model. The meter remembers the last totals it saw and books each increase. A session whose `sessions.source` is `subagent` counts as subagents.
+- **Hermes Agent.** The tables `sessions` and `session_model_usage` in `~/.hermes/state.db`, and the same two tables in each Hermes profile database (`~/.hermes/profiles/<name>/state.db`; setting `hermes_profiles`). Hermes keeps running totals per session and model. The meter remembers the last totals it saw and books each increase. A session whose `sessions.source` is `subagent` counts as subagents.
 
 The week runs from **Friday 06:00 to the next Friday 06:00, local time**.
 
@@ -78,7 +78,7 @@ The counter moves once per finished response, not per token: neither source reco
 
 ## 3. Privacy
 
-- It reads two local sources and changes neither. The transcripts are opened for reading only. `state.db` is opened in SQLite's read-only mode (`mode=ro`).
+- It reads two local sources and changes neither. The transcripts are opened for reading only. `state.db` and each profile's `state.db` are opened in SQLite's read-only mode (`mode=ro`).
 - It makes no network requests and sends nothing anywhere. All its results stay in `usage.duckdb` in the project folder.
 - The Linux front end (`linux/claude-meter-linux.py`) and the Linux install check (`linux/install_linux.sh`) make no network request either. The status file of the background counter, `status.json`, stays in the project folder.
 - SwiftBar, the menu bar app that shows the item, is a separate program with its own updater. That updater is SwiftBar's, not part of this project.
@@ -117,7 +117,8 @@ If you want it after every restart, switch on SwiftBar's start at login. Keep `p
 | `interval` | `1.5` | Seconds between two looks at the sources (lowest 0.2) |
 | `sources` | `{"claude_code": true, "hermes": true}` | Which sources are counted; also set by "Count Claude Code" and "Count Hermes". Only `false` switches a source off |
 | `claude_code_folder` | `"~/.claude/projects"` | Where the Claude Code transcripts are |
-| `hermes_db` | `"~/.hermes/state.db"` | Where the Hermes database is |
+| `hermes_db` | `"~/.hermes/state.db"` | Where the main Hermes database is |
+| `hermes_profiles` | `true` | Also count every Hermes profile database, `profiles/<name>/state.db` in the folder of `hermes_db`. Only `false` switches them off: they are then not read, and their past rows are left out of every total until it is `true` again |
 | `duckdb_path` | `""` (search as above) | The `duckdb` program to use |
 
 A missing key means its default. The plugin reads `look` and `interval`; `usage_check.py` reads the others itself (another file: `--settings PATH` or `CLAUDE_METER_SETTINGS`). The command line options `--root` and `--hermes-db` win over the file.
@@ -195,7 +196,7 @@ All commands run from the project folder. Commands that store a check should be 
   `python3 usage_check.py --status --db copy.duckdb`
 - `--root PATH`: read Claude Code transcripts from another folder instead of `~/.claude/projects`.
   `python3 usage_check.py --status --db test.duckdb --root test/transcripts`
-- `--hermes-db PATH`: read another Hermes database instead of `~/.hermes/state.db`.
+- `--hermes-db PATH`: read another Hermes database instead of `~/.hermes/state.db`. Its `profiles/*/state.db` are read too, unless `hermes_profiles` is `false`.
   `python3 usage_check.py --status --db test.duckdb --hermes-db test/state.db`
 - `--prices PATH`: use another prices file instead of `prices.csv`.
   `python3 usage_check.py --status --db test.duckdb --prices test/prices.csv`
@@ -360,6 +361,7 @@ It has been run on macOS only, never on Linux (section 11). A run of all parts t
 ## 11. Known limits and to do
 
 - **The Linux part has not been run on real Linux yet.** As of 2026-12-19 it was tested only on a Mac, with made-up programs (`uname`, `dpkg-query`, `systemctl`, `xfce4-panel`, `xfce4-terminal`) standing in for Linux's and a made-up home folder. So these are not confirmed: what the real `dpkg-query` answers for `xfce4-genmon-plugin`; that the real panel plugin shows the output and the tooltip as expected and splits the Command and the click command as expected (the version Ubuntu ships may be older than the source that was read); the names Generic Monitor, Label and Period in the panel's windows; that systemd starts the unit and keeps it running with lingering; that the `duckdb` program for Linux has the time zone part built in.
+- **A Hermes profile found for the first time** (a new profile, or the first run of this version): as at the first read of the main database, only its sessions last used since local midnight 7 days before today (the window that is recomputed) are booked, each in the hour of its last request (marked approximate when that stretch crosses an hour); older sessions are only remembered, so their past usage is not counted. A profile's rows are stored under the session id `<profile>/<session id>`, so two profiles with the same session id stay apart. A profile database that cannot be read is skipped and named once (in the output of a plain run, in `hermes_profiles.not_read` of `--status`); the rest is still counted.
 - **No digit wheels on Linux.** The terminal and the panel item show the figure as text.
 - **One meter per machine.** Each computer counts and shows only its own usage (section 12). One figure across machines is not built.
 - **The digit wheels picture's size cannot be adjusted yet.** Its size in the menu bar relies on the picture being marked as double resolution, which SwiftBar's documentation does not promise.

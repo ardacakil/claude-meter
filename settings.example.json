@@ -7,5 +7,6 @@
   },
   "claude_code_folder": "~/.claude/projects",
   "hermes_db": "~/.hermes/state.db",
+  "hermes_profiles": true,
   "duckdb_path": ""
 }

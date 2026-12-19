@@ -8,6 +8,11 @@
   python3 usage_check.py --status                       # refresh once, print one line of JSON with this week's figures
   python3 usage_check.py --watch [--interval 1.5]       # stay running; print that line again whenever it changes
   --db PATH, --root PATH, --hermes-db PATH              # another database / transcript root / Hermes state.db
+Hermes profiles: besides the main state.db, every profiles/<name>/state.db in the same folder is read (read-only,
+same two tables), unless settings.json has "hermes_profiles": false. A profile row is stored under the session id
+"<name>/<session id>" (Hermes session ids hold no "/", nor can a folder name), so the same session id in two
+databases is two rows; the main database's rows keep their plain session id, as before. A profile database that
+cannot be read is skipped and named once per process (stderr in --status / --watch); the rest is counted.
 The transcripts are only read (open mode "rb" / "r"); the Hermes state.db is opened read-only (sqlite
 URI mode=ro) and only its tables sessions and session_model_usage are read. Prices come only from
 prices.csv, in dollars per million tokens; a model missing from prices.csv gets empty dollar cells.
@@ -43,7 +48,12 @@ with its tokens and dollars; the flag is applied when the views are read (view h
 price_key = hours.model), so a change of yes / no takes effect at the next refresh for every week, without
 --rebuild. Totals (weeks, current_week, the usd_week columns of a new check) leave not counted models out.
 A refresh puts prices.csv in the table prices again whenever prices.csv or model_names.csv changed (an md5 of
-both files is kept as the comment of the table prices)."""
+both files is kept as the comment of the table prices).
+
+Profiles switched off ("hermes_profiles": false): profile databases are not read, and the Hermes hours are computed
+from the ledger without profile rows (the switch is kept as the row ('hermes_profiles', false) in source_switches;
+at a change every hour holding a profile ledger row is recomputed). The ledger keeps the rows, so switching back on
+brings them back."""
 import argparse, collections, csv, hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time
 import urllib.parse
 from datetime import datetime, timedelta
@@ -78,7 +88,8 @@ SETTINGS = os.path.abspath(args.settings or os.environ.get("CLAUDE_METER_SETTING
 
 # ---------------------------------------------------------------- settings.json (sources, paths, duckdb)
 # settings.json is shared with the plugin (look, interval). This script reads: sources {"claude_code": true/false,
-# "hermes": true/false} (missing or not true/false means on), claude_code_folder, hermes_db, duckdb_path. A missing
+# "hermes": true/false} (missing or not true/false means on), claude_code_folder, hermes_db, hermes_profiles (only
+# false switches the profile databases off), duckdb_path. A missing
 # or broken file means the defaults; the plugin reports a broken file. Options on the command line win.
 DEFAULT_ROOT, DEFAULT_HERMES_DB = "~/.claude/projects", "~/.hermes/state.db"
 # ~/.duckdb/cli/latest/duckdb is where the install script of duckdb.org puts the program; it links
@@ -119,8 +130,9 @@ def find_duckdb(s):
 
 def apply_settings():
     """Set ROOT, HERMES_DB, SOURCES, DUCKDB from the command line, settings.json and the defaults."""
-    global ROOT, HERMES_DB, SOURCES, DUCKDB, DUCKDB_PROBLEM
+    global ROOT, HERMES_DB, SOURCES, DUCKDB, DUCKDB_PROBLEM, HERMES_PROFILES
     s = load_settings()
+    HERMES_PROFILES = s.get("hermes_profiles") is not False
     src = s.get("sources") if isinstance(s.get("sources"), dict) else {}
     SOURCES = {k: src.get(k) is not False for k in ("claude_code", "hermes")}
     path = lambda arg, key, default: os.path.abspath(os.path.expanduser(
@@ -136,6 +148,25 @@ def sources_state():
             "hermes": {"on": SOURCES["hermes"], "found": os.path.isfile(HERMES_DB)}}
 
 
+def hermes_dbs():
+    """-> [(profile, path)]: ("", the main state.db) first, then (name, path) for every profiles/<name>/state.db
+    in the folder of the main state.db, sorted by name (none when hermes_profiles is false). Only file names are
+    looked at here; nothing is opened."""
+    out = [("", HERMES_DB)]
+    top = os.path.join(os.path.dirname(HERMES_DB), "profiles")
+    if HERMES_PROFILES and os.path.isdir(top):
+        try:
+            names = sorted(e.name for e in os.scandir(top) if e.is_dir() and "/" not in e.name)
+        except OSError:
+            names = []
+        main = os.path.realpath(HERMES_DB)
+        for n in names:
+            p = os.path.join(top, n, "state.db")
+            if os.path.isfile(p) and os.path.realpath(p) != main:
+                out.append((n, p))
+    return out
+
+
 apply_settings()
 MODEL_NAMES_CSV = os.path.abspath(args.model_names)
 HKEY = ["session_id", "model", "billing_provider", "billing_base_url", "billing_mode", "task"]
@@ -144,6 +175,10 @@ KINDS = ["usd_input", "usd_write_5m", "usd_write_1h", "usd_cache_read", "usd_out
 QUIET = args.status or args.watch   # stdout carries only JSON lines; notes go to stderr, the summary is left out
 LOCK_WAIT = 10.0     # seconds to keep trying when another process holds usage.duckdb (a check, a refresh)
 HERMES_ERROR = None  # text of the last failed read of state.db in this process, None when it was read
+PROFILES_READ = []   # names of the profile databases read at the last read of Hermes
+PROFILES_NOT_READ = {}   # name -> reason, profile databases that could not be read at the last read
+PROFILES_NOTED = set()   # (name, reason) already noted in this process: a failing profile is named once
+PROFILE_ROW = "contains(session_id, '/')"   # SQL: true for a ledger or base row from a profile database
 
 
 class MeterError(Exception):
@@ -461,30 +496,55 @@ def read_state():
     return state, tables, hstate, hsum
 
 
-def read_hermes():
-    """-> (unix time just before the read, rows of session_model_usage with the session's source), or (None, [])
-    when state.db cannot be opened. Opened read-only; only sessions and session_model_usage are read."""
-    global HERMES_ERROR
+HERMES_SQL = ("SELECT u.session_id, u.model, u.billing_provider, u.billing_base_url, u.billing_mode, u.task, "
+              "s.source, u.api_call_count, u.input_tokens, u.output_tokens, u.cache_read_tokens, "
+              "u.cache_write_tokens, u.first_seen, u.last_seen "
+              "FROM session_model_usage u LEFT JOIN sessions s ON s.id = u.session_id")
+
+
+def read_one(path):
+    """-> rows of session_model_usage with the session's source from one state.db, opened read-only. Raises
+    sqlite3.Error when it cannot be read."""
     # same text as urllib.request.pathname2url on macOS and Linux (quote with "/" kept), without importing
     # urllib.request, which can open network connections; the meter opens none
-    uri = "file:" + urllib.parse.quote(HERMES_DB) + "?mode=ro"
-    t_read = time.time()
-    HERMES_ERROR = None
-    if not os.path.isfile(HERMES_DB):
-        return t_read, []        # Hermes not installed on this computer: nothing to count, not an error
+    con = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True)
     try:
-        con = sqlite3.connect(uri, uri=True)
+        return con.execute(HERMES_SQL).fetchall()
+    finally:
+        con.close()
+
+
+def read_hermes():
+    """-> (unix time just before the read, rows of session_model_usage with the session's source), or (None, [])
+    when the main state.db cannot be opened and no profile database was read. Every database is opened read-only;
+    only sessions and session_model_usage are read. A profile row's session id becomes "<profile>/<session id>".
+    A profile database that cannot be read is skipped (PROFILES_NOT_READ) and noted once per process."""
+    global HERMES_ERROR, PROFILES_READ, PROFILES_NOT_READ
+    t_read = time.time()
+    HERMES_ERROR, PROFILES_READ, PROFILES_NOT_READ = None, [], {}
+    rows, main_ok = [], True
+    for prof, path in hermes_dbs():
+        if not os.path.isfile(path):
+            continue             # not installed (main) or gone since it was listed (profile): nothing to count
         try:
-            rows = con.execute(
-                "SELECT u.session_id, u.model, u.billing_provider, u.billing_base_url, u.billing_mode, u.task, "
-                "s.source, u.api_call_count, u.input_tokens, u.output_tokens, u.cache_read_tokens, "
-                "u.cache_write_tokens, u.first_seen, u.last_seen "
-                "FROM session_model_usage u LEFT JOIN sessions s ON s.id = u.session_id").fetchall()
-        finally:
-            con.close()
-    except sqlite3.Error as e:
-        HERMES_ERROR = "could not read " + HERMES_DB + " (" + str(e) + ")"
-        note("hermes: " + HERMES_ERROR + "; Hermes skipped this time")
+            got = read_one(path)
+        except sqlite3.Error as e:
+            if not prof:
+                HERMES_ERROR = "could not read " + path + " (" + str(e) + ")"
+                note("hermes: " + HERMES_ERROR + "; Hermes skipped this time")
+                main_ok = False
+            else:
+                PROFILES_NOT_READ[prof] = str(e)
+                if QUIET and (prof, str(e)) not in PROFILES_NOTED:   # plain runs name it in their summary line
+                    PROFILES_NOTED.add((prof, str(e)))
+                    note("hermes: could not read the database of profile %s, %s (%s); that profile is skipped "
+                         "until it can be read (said once)" % (prof, path, e))
+            continue
+        if prof:
+            PROFILES_READ.append(prof)
+            got = [(prof + "/" + str(r[0]),) + tuple(r[1:]) for r in got]
+        rows += got
+    if not main_ok and not PROFILES_READ:
         return None, []
     return t_read, rows
 
@@ -600,8 +660,12 @@ def refresh(rebuild=False):
         t_read, hrows, HERMES_ERROR = None, [], None                         # switched off: not read at all
     hbase, hincs, hnotes, hst = hermes_changes(hrows, hstate, t_read, start) if t_read else ([], [], [], collections.Counter())
 
-    off = sorted(k for k, v in SOURCES.items() if not v)
-    switches_changed = {t[1] for t in tables if t[0] == "off"} != set(off)
+    # switched off sources, and "hermes_profiles" when the profile databases are switched off (a row in
+    # source_switches that matches no source in hours, so hours_flagged is not affected by it)
+    off = sorted([k for k, v in SOURCES.items() if not v] + ([] if HERMES_PROFILES else ["hermes_profiles"]))
+    was_off = {t[1] for t in tables if t[0] == "off"}
+    switches_changed = was_off != set(off)
+    profiles_switched = ("hermes_profiles" in was_off) != (not HERMES_PROFILES) and ("hermes_increases", "BASE TABLE") in tables
     needs_schema = not {("hours", "BASE TABLE"), ("days", "VIEW"), ("hours.approximate", "COLUMN"),
                         ("hermes_sessions", "BASE TABLE"), ("hermes_increases", "BASE TABLE"),
                         ("week_notes", "BASE TABLE"), ("source_switches", "BASE TABLE"), ("views", VIEWS_TAG),
@@ -614,6 +678,7 @@ def refresh(rebuild=False):
         if not QUIET:
             print(f"refresh: nothing new ({stats['files']} files, {hst['rows']} Hermes rows checked) "
                   f"in {time.time() - t0:.2f} s")
+            print(profiles_text())
         return
 
     rows = []
@@ -637,7 +702,11 @@ def refresh(rebuild=False):
         ",".join(str(x) for x in d), "true" if approx else "false", now_s)
         for key, side, hour, frm, ls, d, approx in hincs)
     keyeq = " AND ".join(f"s.{k} = b.{k}" for k in HKEY)
-    HW = f"(hour >= TIMESTAMP '{start_s}' OR hour IN (SELECT h_inc.hour FROM h_inc))"
+    # Hermes hours recomputed from the ledger: the window, hours that got a new ledger row and, when the profile
+    # switch changed, every hour that holds a profile row; profile rows are left out while profiles are off
+    HW = (f"(hour >= TIMESTAMP '{start_s}' OR hour IN (SELECT h_inc.hour FROM h_inc)"
+          + (f" OR hour IN (SELECT hour FROM hermes_increases WHERE {PROFILE_ROW})" if profiles_switched else "") + ")")
+    HP = "true" if HERMES_PROFILES else f"NOT {PROFILE_ROW.replace('session_id', 'i.session_id')}"
     sql = f"""
 BEGIN;
 {HOURS_SCHEMA}
@@ -689,7 +758,7 @@ INSERT INTO hours
   WITH k AS (SELECT i.hour, i.side, coalesce(m.price_key, i.model) AS model, m.price_key,
       sum(i.api_call_count) AS n, sum(i.input_tokens) AS it, sum(i.cache_write_tokens) AS w1,
       sum(i.cache_read_tokens) AS cr, sum(i.output_tokens) AS o, bool_or(i.approximate) AS ap
-    FROM hermes_increases i LEFT JOIN model_names m ON m.hermes_model = i.model WHERE {HW} GROUP BY ALL),
+    FROM hermes_increases i LEFT JOIN model_names m ON m.hermes_model = i.model WHERE {HW} AND {HP} GROUP BY ALL),
   p AS (SELECT k.*, p.price_key IS NOT NULL AS priced, it * p.usd_input / 1e6 AS d_in,
       w1 * p.usd_write_1h / 1e6 AS d_cw, cr * p.usd_cache_read / 1e6 AS d_cr, o * p.usd_output / 1e6 AS d_out
     FROM k LEFT JOIN prices p ON p.price_key = k.price_key)
@@ -719,6 +788,20 @@ SELECT s, coalesce(sum(responses), 0), round(coalesce(sum(usd), 0), 2), coalesce
           f"({hst['approx']} approximate), {hst['down']} went down, {hst['old']} old stored; since {start_s}: "
           f"claude code {cc[0]} responses ${cc[1]}, hermes {he[0]} responses ${he[1]}"
           f"{' (some models unpriced)' if he[2] == 'true' else ''}; {time.time() - t0:.2f} s")
+    print(profiles_text())
+
+
+def profiles_text():
+    """One line naming the Hermes databases read at the last read: the main one and the profiles."""
+    if not SOURCES["hermes"]:
+        return "hermes databases: none read (Hermes switched off)"
+    if not HERMES_PROFILES:
+        return "hermes databases: the main one only (hermes_profiles is false in settings.json)"
+    t = "hermes databases: the main one + %d profile%s" % (len(PROFILES_READ), "" if len(PROFILES_READ) == 1 else "s")
+    t += (" (" + ", ".join(PROFILES_READ) + ")") if PROFILES_READ else ""
+    if PROFILES_NOT_READ:
+        t += "; not read: " + ", ".join("%s (%s)" % kv for kv in sorted(PROFILES_NOT_READ.items()))
+    return t
 
 
 # ---------------------------------------------------------------- check (Claude Code counting as before step 1)
@@ -834,7 +917,8 @@ INSERT INTO new_rows
       sum(i.api_call_count) AS n, sum(i.input_tokens) AS it, sum(i.cache_write_tokens) AS w1,
       sum(i.cache_read_tokens) AS cr, sum(i.output_tokens) AS o
     FROM hermes_increases i LEFT JOIN model_names m ON m.hermes_model = i.model
-    WHERE i.hour >= {T(start)} AND i.last_seen < {T(cut)} GROUP BY ALL),
+    WHERE i.hour >= {T(start)} AND i.last_seen < {T(cut)}
+      AND {"true" if HERMES_PROFILES else "NOT contains(i.session_id, '/')"} GROUP BY ALL),
   p AS (SELECT k.*, p.price_key IS NOT NULL AS priced, it * p.usd_input / 1e6 AS d_in,
       w1 * p.usd_write_1h / 1e6 AS d_cw, cr * p.usd_cache_read / 1e6 AS d_cr, o * p.usd_output / 1e6 AS d_out
     FROM k LEFT JOIN prices p ON p.price_key = k.price_key)
@@ -1005,6 +1089,7 @@ def line(st, n, ok=True, error=None):
     d = dict(time=n.strftime("%Y-%m-%dT%H:%M:%S"))
     d.update(st)
     d.update(ok=ok, error=error, sources=sources_state())
+    d["hermes_profiles"] = dict(on=HERMES_PROFILES, read=list(PROFILES_READ), not_read=dict(PROFILES_NOT_READ))
     return d
 
 
@@ -1119,7 +1204,9 @@ def hermes_rows_sum():
     """Checksum of the rows a refresh reads from state.db (opened read-only), or None when it cannot be read.
     Hermes writes its database for many reasons; only a change in these rows needs a refresh."""
     t, rows = read_hermes()
-    return None if t is None else hashlib.md5(repr(rows).encode()).hexdigest()
+    if t is None or HERMES_ERROR:
+        return None
+    return hashlib.md5(repr((rows, sorted(PROFILES_NOT_READ))).encode()).hexdigest()
 
 
 WATCH_STATS = collections.Counter()
@@ -1149,7 +1236,8 @@ def run_watch(interval):
         stats["lines"] += 1
 
     tree = Tree(ROOT) if SOURCES["claude_code"] else None
-    hsig, dsig = file_sig(HERMES_DB, HERMES_DB + "-wal"), None
+    hfiles = lambda: [p + x for _, p in hermes_dbs() for x in ("", "-wal")]   # every Hermes database read
+    hsig, dsig = (hfiles(), file_sig(*hfiles())), None
     psig = file_sig(PRICES_CSV, MODEL_NAMES_CSV)
     ssig = file_sig(SETTINGS)
     hsum_done = hsum_now = None
@@ -1163,14 +1251,14 @@ def run_watch(interval):
             week, day, need = week_start_of(n), n.date(), True
         s = file_sig(SETTINGS)
         if s != ssig:                            # settings.json changed (a source switched, a path): read it again
-            ssig, old = s, (SOURCES, ROOT, HERMES_DB)
+            ssig, old = s, (SOURCES, ROOT, HERMES_DB, HERMES_PROFILES)
             apply_settings()
-            if (SOURCES, ROOT, HERMES_DB) != old:
+            if (SOURCES, ROOT, HERMES_DB, HERMES_PROFILES) != old:
                 tree = Tree(ROOT) if SOURCES["claude_code"] else None
                 hsig, hsum_now, need = None, None, True
         if tree and tree.look():
             need = True
-        h = file_sig(HERMES_DB, HERMES_DB + "-wal") if SOURCES["hermes"] else hsig
+        h = (hfiles(), file_sig(*hfiles())) if SOURCES["hermes"] else hsig   # a profile found or gone counts too
         if h != hsig:
             hsig, hsum_now = h, hermes_rows_sum()
             if hsum_now is None or hsum_now != hsum_done:
