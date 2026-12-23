@@ -151,13 +151,15 @@ def settle(tm):
 
 def plain(lines):
     """SwiftBar lines -> plain lines: cut at the first ' | ' (the plugin's clean() keeps '|' out of the text), leave
-    out the clickable lines (bash=), '---' becomes an empty line (never two in a row, none at the start or end),
-    'on this Mac' reads 'on this computer'."""
+    out the clickable lines (bash=), a submenu line loses its '--' (listed flat under its parent line), '---' becomes
+    an empty line (never two in a row, none at the start or end), 'on this Mac' reads 'on this computer'."""
     out = []
     for line in lines:
         text, _, params = line.partition(" | ")
         if "bash=" in params:
             continue
+        if text.startswith("--") and text != "---":
+            text = text[2:]
         text = "" if text == "---" else text.replace("on this Mac", "on this computer").replace(TICK_HINT, SET_HINT)
         if text == "" and (not out or out[-1] == ""):
             continue

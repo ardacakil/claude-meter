@@ -24,11 +24,11 @@ The text look, and the dropdown, look like this (all figures made up):
              Main sessions $60.00
              Subagents $60.00
              ---
-             By model
-             Claude Code, subagents, claude-opus-5-5: $50.00
-             Claude Code, main, claude-fable-5-2: $30.00
-             Hermes, main, claude-fable-5-2: $30.00
-             Hermes, subagents, claude-opus-5-5: $10.00
+             By model  >           (opens a submenu with these lines)
+                 Claude Code, subagents, claude-opus-5-5: $50.00
+                 Claude Code, main, claude-fable-5-2: $30.00
+                 Hermes, main, claude-fable-5-2: $30.00
+                 Hermes, subagents, claude-opus-5-5: $10.00
              ---
              Input $1.00
              Cache write $50.00
@@ -137,7 +137,7 @@ The dropdown lines, from the top:
 - **Hours left in the week**: until the next Friday 06:00.
 - **Claude Code**, **Hermes**: the week split by source. A source switched off has no line; a source that is on but not on this Mac shows "Claude Code: not found on this Mac" or "Hermes: not found on this Mac". With both switched off, the figure is $0.00 and the first line says no source is switched on.
 - **Main sessions**, **Subagents**: the week split by side.
-- **By model**: one line per source, side and model. "Not counted" lines name models switched off in `prices.csv`.
+- **By model**: opens a submenu with one line per source, side and model. "Not counted" lines name models switched off in `prices.csv`.
 - **Input**, **Cache write**, **Cache read**, **Output**: the week split by token kind.
 - **Models without a price**, **Total incomplete**: shown when a model has no price.
 - **Prices read on**: the oldest `read_on` date in `prices.csv`.
@@ -165,7 +165,7 @@ There is one plugin, `plugin/claude-meter.py`. A source switched off is not read
 | `read_on` | The date you read the prices, `YYYY-MM-DD` |
 | `source` | The page you read them from |
 
-- **Leaving a model out.** Set `counted` to `no`. The model is still read and stored, but it is left out of the menu bar figure and every total. The dropdown shows it on a "Not counted" line. Any other value than `yes`, `no` or empty stops the refresh with an error, and nothing is written.
+- **Leaving a model out.** Set `counted` to `no`. The model is still read and stored, but it is left out of the menu bar figure and every total. The dropdown shows it on a "Not counted" line in the "By model" submenu. Any other value than `yes`, `no` or empty stops the refresh with an error, and nothing is written.
 - **Claude Haiku above 100,000 tokens.** A Claude Code response of `claude-haiku-5-5` whose input, cache writes and cache reads add up to more than 100,000 tokens is priced with the row `claude-haiku-5-5:over100k`. That row must have the same `counted` value as `claude-haiku-5-5`. (Hermes keeps no per-response data, so this cannot be applied to Hermes.)
 - **`model_names.csv`** maps Hermes model names to a `price_key`. Columns: `hermes_model`, `price_key`, `note`. Hermes uses short names (such as `fable`) and long context names (such as `claude-opus-5-5[1m]`). A Hermes name with no row is shown as it is, with no dollars.
 - **A model with no price.** Its tokens are counted, its dollars stay empty. The menu bar figure gets a `+`, the dropdown shows "Total incomplete: no price for NAME" in orange, and the model's line says "no price".

@@ -383,10 +383,11 @@ def when(s, fmt="%a %d %b %H:%M"):
 
 
 def dropdown(d, problem, notice=None):
-    """Everything after the first '---'. The block between the markers is the old text plugin's dropdown, unchanged;
-    then every information line (a line without parameters) gets INFO, the warning lines keep their colours."""
+    """Everything after the first '---'. The block between the markers is the old text plugin's dropdown, except that
+    the lines under 'By model' start with '--' (SwiftBar: a submenu of the line above them); then every information
+    line (a line without parameters) gets INFO, the warning lines keep their colours."""
     out = []
-    # ---- begin: old plugin/claude-meter.py lines 78-116, unchanged
+    # ---- begin: old plugin/claude-meter.py lines 78-116, unchanged but for the '--' of the 'By model' submenu
     if problem:
         out.append(clean("Meter problem: " + problem)[:200] + " | color=red")
     if notice:
@@ -403,13 +404,13 @@ def dropdown(d, problem, notice=None):
                 "Subagents " + usd(d["usd_subagents"]),
                 "---", "By model"]
         for m in d["by_model"]:
-            out.append(clean("%s, %s, %s: %s" % ("Claude Code" if m["source"] == "claude_code" else "Hermes",
-                                                  "subagents" if m["side"] == "subagent" else "main",
-                                                  m["model"], usd(m["usd"]))))
+            out.append("--" + clean("%s, %s, %s: %s" % ("Claude Code" if m["source"] == "claude_code" else "Hermes",
+                                                         "subagents" if m["side"] == "subagent" else "main",
+                                                         m["model"], usd(m["usd"]))))
         for m in d.get("not_counted") or []:
-            out.append(clean("Not counted: %s %s (%s, %s)" % (m["model"], usd(m["usd"]),
-                             "Claude Code" if m["source"] == "claude_code" else "Hermes",
-                             "subagents" if m["side"] == "subagent" else "main")))
+            out.append("--" + clean("Not counted: %s %s (%s, %s)" % (m["model"], usd(m["usd"]),
+                                    "Claude Code" if m["source"] == "claude_code" else "Hermes",
+                                    "subagents" if m["side"] == "subagent" else "main")))
         out += ["---", "Input " + usd(d["usd_input"]), "Cache write " + usd(d["usd_cache_write"]),
                 "Cache read " + usd(d["usd_cache_read"]), "Output " + usd(d["usd_output"]), "---"]
         if d["unpriced"]:
