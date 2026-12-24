@@ -8,7 +8,8 @@
 # <swiftbar.runInBash>false</swiftbar.runInBash>
 """One streamable SwiftBar plugin with two looks: the text title (font Menlo, counting up) and a picture of digit
 wheels (rolling). Only shows: it starts ONE `usage_check.py --watch` child and turns its JSON lines into the menu.
-It counts nothing, opens no database, reads no transcript and makes no network request.
+It counts nothing, opens no database, reads no transcript and makes no network request. The 'Week 55% ...' line and
+its submenu (the Claude subscription's own limits) come from the same JSON line, field claude_limits.
 
 The look and the child's interval come from settings.json in the project folder (created with the defaults
 {"look": "wheels", "interval": 1.5, "sources": {"claude_code": true, "hermes": true}} when missing). The dropdown
@@ -242,11 +243,13 @@ SELF = os.path.realpath(__file__)                                      # the Loo
 PY = sys.executable
 MENLO = "font=Menlo size=13"    # text look: every character, digits included, has the same width
 WARN = "color=orange"           # old prices, total incomplete
+GREY = "color=gray"             # the Claude limits when they are not known
 INFO = "color=black,white"      # information lines: dark on a light menu, white on a dark menu (README: color)
 LOOKS = (("wheels", "digit wheels"), ("text", "text"))
 DEFAULTS = {"look": "wheels", "interval": 1.5, "sources": {"claude_code": True, "hermes": True}}
 SOURCE_NAMES = (("claude_code", "Claude Code"), ("hermes", "Hermes"))
 SETTINGS = os.environ.get("CLAUDE_METER_SETTINGS") or os.path.join(HERE, "settings.json")
+LIMITS_OLD_MINUTES = 10         # Claude limits read longer ago than this show their age
 POLL = 0.5                      # seconds: the longest wait before the settings file's time is looked at again
 
 opts, check_opts = [], []   # check_opts: the same settings for "Check now", without --interval
@@ -382,12 +385,39 @@ def when(s, fmt="%a %d %b %H:%M"):
     return datetime.strptime(s, "%Y-%m-%d %H:%M:%S").strftime(fmt)
 
 
+def limit_lines(d):
+    """The Claude subscription's own limits: '---', one summary line, a submenu with one line per limit; one grey line
+    when nothing is known; nothing when they are switched off (or the counter is an older one)."""
+    c = (d or {}).get("claude_limits") or {}
+    if not c.get("on"):
+        return []
+    rows, why, age = c.get("rows") or [], c.get("error"), c.get("age_minutes") or 0
+    if not rows:
+        return ["---", clean("Claude limits: not known (%s)" % (why or "not read yet"))[:200] + " | " + GREY]
+    ago = "%d min" % age if age < 120 else "%d hours" % (age // 60) if age < 2880 else "%d days" % (age // 1440)
+    old = age >= LIMITS_OLD_MINUTES
+    day = lambda r: when(r["resets_at"], "%a %H:%M")
+
+    def text(r, percent, joint):
+        if r["passed"]:                       # the percent is from before the reset: not shown as if it still held
+            return "reset %s, new figure not read yet" % day(r)
+        return percent % r["percent"] + (joint + "resets " + day(r) if r["resets_at"] else "")
+    main = next((r for r in rows if r["kind"] == "weekly_all"), rows[0])
+    title = "Week " if main["kind"] == "weekly_all" else "Claude limit, %s: " % main["name"]
+    out = ["---", clean(title + text(main, "%d%%", " \u00b7 ") + (" (%s old)" % ago if old else ""))]
+    out += ["--" + clean("Claude limit, %s: %s" % (r["name"], text(r, "%d%% used", ", "))) for r in rows]
+    if old or why:
+        out.append("--" + clean("Read %s ago%s" % (ago, "; last try: " + why if why else ""))[:200] + " | " + GREY)
+    return out
+
+
 def dropdown(d, problem, notice=None):
     """Everything after the first '---'. The block between the markers is the old text plugin's dropdown, except that
     the lines under 'By model' start with '--' (SwiftBar: a submenu of the line above them); then every information
     line (a line without parameters) gets INFO, the warning lines keep their colours."""
     out = []
     # ---- begin: old plugin/claude-meter.py lines 78-116, unchanged but for the '--' of the 'By model' submenu
+    # and the limit_lines
     if problem:
         out.append(clean("Meter problem: " + problem)[:200] + " | color=red")
     if notice:
@@ -401,8 +431,9 @@ def dropdown(d, problem, notice=None):
                 "Claude Code " + usd(d["usd_claude_code"]),
                 "Hermes " + usd(d["usd_hermes"]),
                 "Main sessions " + usd(d["usd_main"]),
-                "Subagents " + usd(d["usd_subagents"]),
-                "---", "By model"]
+                "Subagents " + usd(d["usd_subagents"])]
+        out += limit_lines(d)
+        out += ["---", "By model"]
         for m in d["by_model"]:
             out.append("--" + clean("%s, %s, %s: %s" % ("Claude Code" if m["source"] == "claude_code" else "Hermes",
                                                          "subagents" if m["side"] == "subagent" else "main",
@@ -427,6 +458,8 @@ def dropdown(d, problem, notice=None):
                        {True: "agrees", False: "DOES NOT AGREE", None: "agreement not recorded"}[c["agrees_with_hours"]])))
         else:
             out.append("Last check: none yet")
+    else:
+        out += limit_lines(d)[1:]             # no dollar figures: the limits do not depend on them
     # ---- end: old plugin/claude-meter.py lines 78-116
     out = source_lines(out, d)
     out = [l if l == "---" or " | " in l else l + " | " + INFO for l in out]

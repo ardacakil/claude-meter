@@ -13,7 +13,8 @@ test_tmp/linux/<part> (removed at the end when the part passed, kept when a chec
                                          that its checks fail on a broken copy)
 
 Part A, the counter usage_check.py:
-  A1 no macOS-only module, word or command in the code; every program it starts is duckdb
+  A1 no macOS-only module, word or command in the code; every program it starts is duckdb, but for one call in
+     ask_claude_code() that starts claude (the subscription limits)
   A2 a home whose only duckdb is ~/.duckdb/cli/latest/duckdb (where the duckdb.org install script puts it), with
      an empty PATH: found; without it: the "duckdb program not found" text and exit code 1
   A3 the fixture figures equal the sums worked out here from the fixture's tokens and prices.csv, the same under
@@ -397,15 +398,17 @@ def a1_static():
 
     _, places = script_constant("DUCKDB_PLACES")
     pl = (places.lineno, getattr(places, "end_lineno", places.lineno)) if places else (0, -1)
+    _, claude = script_constant("CLAUDE_PLACES")
+    cl_lines = (claude.lineno, getattr(claude, "end_lineno", claude.lineno)) if claude else (0, -1)
     found = []
     for line, s in code_tokens(text, tree):
         for w in MAC_WORDS:
-            if w in s and not (w == "/opt/homebrew" and pl[0] <= line <= pl[1]):
+            if w in s and not (w == "/opt/homebrew" and (pl[0] <= line <= pl[1] or cl_lines[0] <= line <= cl_lines[1])):
                 found.append((line, w))
     ok("A1 no macOS-only word in the code (comments and docstrings left out; /opt/homebrew only in DUCKDB_PLACES, "
-       "lines %d-%d)" % pl, not found, "found (line, word): %s" % sorted(set(found)))
+       "lines %d-%d, and CLAUDE_PLACES)" % pl, not found, "found (line, word): %s" % sorted(set(found)))
 
-    calls, bad = [], []
+    calls, bad, limits = [], [], []
     parents = {}
     for node in ast.walk(tree):
         for ch in ast.iter_child_nodes(node):
@@ -426,6 +429,11 @@ def a1_static():
         arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "args"), None)
         shell = any(k.arg == "shell" for k in node.keywords)
         good = arg is not None and starts_duckdb(arg, scope) and not shell
+        if (getattr(scope, "name", "") == "ask_claude_code" and fn == "run" and not shell and isinstance(arg, ast.BinOp)
+                and ast.dump(arg) == ast.dump(ast.parse("[prog] + CLAUDE_ARGS", mode="eval").body)):
+            limits.append(node.lineno)
+            info("line %d starts claude for the subscription limits" % node.lineno)
+            continue
         calls.append("line %d subprocess.%s(%s) in %s: %s" % (
             node.lineno, fn, ast.dump(arg)[:40] if arg is not None else "?", getattr(scope, "name", "the module"),
             "first item of the command is DUCKDB" if good else "NOT traced to DUCKDB"))
@@ -436,8 +444,8 @@ def a1_static():
     info("how: every call subprocess.<any>(cmd, ...) is found with ast; cmd must be a list starting with the name "
          "DUCKDB, list + ..., or a name assigned only such lists in the same function; os.system / popen / exec* / "
          "spawn* / fork and 'from subprocess import' are not allowed")
-    ok("A1 every program started is duckdb (%d subprocess call(s), no other way of starting a program)" % len(calls),
-       not bad, bad)
+    ok("A1 every program started is duckdb (%d subprocess call(s), no other way of starting a program), but for one "
+       "call of claude in ask_claude_code()" % len(calls), not bad and len(limits) == 1, (bad, limits))
 
 
 def a2_found(before):

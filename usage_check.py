@@ -53,8 +53,12 @@ both files is kept as the comment of the table prices).
 Profiles switched off ("hermes_profiles": false): profile databases are not read, and the Hermes hours are computed
 from the ledger without profile rows (the switch is kept as the row ('hermes_profiles', false) in source_switches;
 at a change every hour holding a profile ledger row is recomputed). The ledger keeps the rows, so switching back on
-brings them back."""
-import argparse, collections, csv, hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time
+brings them back.
+
+Claude limits ("claude_limits" in settings.json, on unless false): --status and --watch also carry the percent used
+and reset times of the Claude subscription, as Claude Code's /usage shows them; see "the Claude subscription's own
+limits" below. This is the only part that causes a network request, and Claude Code makes it."""
+import argparse, collections, csv, fcntl, hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, threading, time
 import urllib.parse
 from datetime import datetime, timedelta
 
@@ -89,7 +93,7 @@ SETTINGS = os.path.abspath(args.settings or os.environ.get("CLAUDE_METER_SETTING
 # ---------------------------------------------------------------- settings.json (sources, paths, duckdb)
 # settings.json is shared with the plugin (look, interval). This script reads: sources {"claude_code": true/false,
 # "hermes": true/false} (missing or not true/false means on), claude_code_folder, hermes_db, hermes_profiles (only
-# false switches the profile databases off), duckdb_path. A missing
+# false switches the profile databases off), claude_limits (only false switches the limits off), duckdb_path. A missing
 # or broken file means the defaults; the plugin reports a broken file. Options on the command line win.
 DEFAULT_ROOT, DEFAULT_HERMES_DB = "~/.claude/projects", "~/.hermes/state.db"
 # ~/.duckdb/cli/latest/duckdb is where the install script of duckdb.org puts the program; it links
@@ -130,8 +134,9 @@ def find_duckdb(s):
 
 def apply_settings():
     """Set ROOT, HERMES_DB, SOURCES, DUCKDB from the command line, settings.json and the defaults."""
-    global ROOT, HERMES_DB, SOURCES, DUCKDB, DUCKDB_PROBLEM, HERMES_PROFILES
+    global ROOT, HERMES_DB, SOURCES, DUCKDB, DUCKDB_PROBLEM, HERMES_PROFILES, LIMITS_ON
     s = load_settings()
+    LIMITS_ON = s.get("claude_limits") is not False
     HERMES_PROFILES = s.get("hermes_profiles") is not False
     src = s.get("sources") if isinstance(s.get("sources"), dict) else {}
     SOURCES = {k: src.get(k) is not False for k in ("claude_code", "hermes")}
@@ -506,7 +511,7 @@ def read_one(path):
     """-> rows of session_model_usage with the session's source from one state.db, opened read-only. Raises
     sqlite3.Error when it cannot be read."""
     # same text as urllib.request.pathname2url on macOS and Linux (quote with "/" kept), without importing
-    # urllib.request, which can open network connections; the meter opens none
+    # urllib.request, which can open network connections; this script opens none
     con = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro", uri=True)
     try:
         return con.execute(HERMES_SQL).fetchall()
@@ -983,6 +988,199 @@ SELECT 'N', coalesce(string_agg(model || ' (' || replace(source, '_', ' ') || ')
           f"${audit_usd:.6f}, hours {hours_n} responses ${float(hours_usd):.6f}")
 
 
+# ---------------------------------------------------------------- the Claude subscription's own limits
+# The percent used and reset times that Claude Code's /usage screen shows. They only pass through: no dollar figure
+# uses them. Two places, in this order:
+#   1. ~/.claude.json, key cachedUsageUtilization: the copy Claude Code keeps of its last answer (opened for reading).
+#   2. When that copy is older than LIMITS_EVERY: the program `claude` is started without a prompt and asked its
+#      control request get_usage. Claude Code makes the request to Anthropic with its own login; this script never
+#      reads, sees or stores a login, and no message goes to a model.
+# The last good values and the time of the last try are kept in usage_limits.json next to the database, so all
+# processes together try at most once in LIMITS_EVERY seconds. Another database (--db) never asks: a test or a
+# trial run on a copy makes no request (CLAUDE_METER_CLAUDE, a stand-in program, is for tests).
+LIMITS_EVERY = 300        # seconds between two tries, also after a failed one
+LIMITS_TIMEOUT = 20       # seconds an answer may take
+LIMITS_FILE = os.path.splitext(DB)[0] + "_limits.json"
+LIMITS_PENDING = "no answer yet"      # kept while a try runs; another process then waits for its result
+CLAUDE_PLACES = ["~/.local/bin/claude", "~/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+CLAUDE_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "",
+               "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+               "--disable-slash-commands", "--no-session-persistence"]
+CLAUDE_ASK = {"type": "control_request", "request_id": "limits", "request": {"subtype": "get_usage", "skip_behaviors": True}}
+
+
+class LimitsError(Exception):
+    """The limits could not be read; the text is shown in the menu. Never holds output of another program."""
+
+
+def limit_rows(u):
+    """Claude Code's usage answer -> [{"kind", "name", "percent", "resets_at" (unix time or None)}]. Only these
+    fields are taken; anything unexpected is left out."""
+    u = u if isinstance(u, dict) else {}
+    found = u.get("limits") if isinstance(u.get("limits"), list) else []
+    if not found:                                # the older form: one key per limit
+        found = [dict(u[k], kind=kind, percent=u[k].get("utilization")) for k, kind in
+                 (("five_hour", "session"), ("seven_day", "weekly_all")) if isinstance(u.get(k), dict)]
+    rows = []
+    for x in found:
+        if not isinstance(x, dict) or not isinstance(x.get("kind"), str):
+            continue
+        pc = x.get("percent")
+        if isinstance(pc, bool) or not isinstance(pc, (int, float)) or not 0 <= pc < 10000:
+            continue
+        scope = x.get("scope") if isinstance(x.get("scope"), dict) else {}
+        model = scope.get("model") if isinstance(scope.get("model"), dict) else {}
+        what = next((v for v in (model.get("display_name"), scope.get("surface")) if isinstance(v, str) and v), None)
+        name = {"session": "session (5 hours)", "weekly_all": "week, all models"}.get(x["kind"])
+        name = name or ("week, " + (what or "one model") if x["kind"] == "weekly_scoped" else x["kind"].replace("_", " "))
+        try:
+            reset = datetime.fromisoformat(x["resets_at"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, AttributeError, ValueError):
+            reset = None
+        rows.append(dict(kind=x["kind"], name=name[:60], percent=int(round(pc)), resets_at=reset))
+    return rows
+
+
+def claude_code_copy():
+    """-> (rows, unix time they were fetched) from ~/.claude.json, or ([], 0) when it holds none for the account that
+    is signed in now. LimitsError when Claude Code is not signed in here. No other value leaves this function."""
+    try:
+        with open(os.path.expanduser("~/.claude.json"), encoding="utf-8") as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        raise LimitsError("Claude Code is not set up on this computer")
+    except (OSError, ValueError):
+        raise LimitsError("Claude Code's file .claude.json could not be read")
+    account = d.get("oauthAccount") if isinstance(d, dict) else None
+    if not isinstance(account, dict):
+        raise LimitsError("Claude Code is not signed in with a Claude subscription")
+    c = d.get("cachedUsageUtilization")
+    if not isinstance(c, dict) or c.get("accountUuid") != account.get("accountUuid"):
+        return [], 0
+    t = c.get("fetchedAtMs")
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or t / 1000 > time.time() + 60:
+        return [], 0
+    return limit_rows(c.get("utilization")), t / 1000
+
+
+def ask_claude_code():
+    """Start `claude`, ask get_usage, -> rows. The child gets a short list of environment variables, so an API key or
+    another address set in the shell is not used."""
+    given = os.environ.get("CLAUDE_METER_CLAUDE")
+    prog = given or next((p for p in map(os.path.expanduser, CLAUDE_PLACES) if os.access(p, os.X_OK)), None) \
+        or shutil.which("claude")
+    if not prog:
+        raise LimitsError("the program claude was not found")
+    env = {k: os.environ[k] for k in ("HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG") if k in os.environ}
+    env.update(DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1", DISABLE_AUTOUPDATER="1")
+    try:
+        r = subprocess.run([prog] + CLAUDE_ARGS, input=json.dumps(CLAUDE_ASK) + "\n", stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=LIMITS_TIMEOUT, env=env, cwd="/")
+    except subprocess.TimeoutExpired:
+        raise LimitsError("Claude Code did not answer within %d seconds" % LIMITS_TIMEOUT)
+    except (OSError, ValueError):
+        raise LimitsError("the program claude could not be started")
+    for l in r.stdout.splitlines():
+        try:
+            d = json.loads(l)
+        except ValueError:
+            continue
+        a = d.get("response") if isinstance(d, dict) and d.get("type") == "control_response" else None
+        if isinstance(a, dict):
+            body = a.get("response") if isinstance(a.get("response"), dict) else {}
+            rows = limit_rows(body.get("rate_limits"))
+            if a.get("subtype") == "success" and rows:
+                return rows
+            raise LimitsError("Claude Code gave no limits")
+    raise LimitsError("Claude Code gave no answer (exit code %d)" % r.returncode)
+
+
+class Limits:
+    """The last good values, and one try at a time in a thread of its own: counting never waits for it."""
+
+    def __init__(self):
+        self.kept, self.thread = self.load(), None
+
+    @staticmethod
+    def load():
+        k = {}
+        try:
+            with open(LIMITS_FILE, encoding="utf-8") as f:
+                k = json.load(f)
+        except (OSError, ValueError):
+            pass
+        k = k if isinstance(k, dict) else {}
+        num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+        rows = [r for r in (k.get("rows") if isinstance(k.get("rows"), list) else []) if isinstance(r, dict)
+                and isinstance(r.get("name"), str) and isinstance(r.get("kind"), str)
+                and isinstance(r.get("percent"), int) and isinstance(r.get("resets_at"), (int, float, type(None)))]
+        return dict(tried_at=num(k.get("tried_at")), read_at=num(k.get("read_at")) if rows else 0, rows=rows,
+                    error=k.get("error") if isinstance(k.get("error"), str) else None)
+
+    @staticmethod
+    def due(k):
+        return not 0 <= time.time() - k["tried_at"] < LIMITS_EVERY    # a time ahead of the clock counts as due
+
+    def save(self, k):
+        with tempfile.NamedTemporaryFile("w", suffix=".tmp", delete=False, dir=os.path.dirname(DB)) as f:
+            json.dump(k, f)
+        os.replace(f.name, LIMITS_FILE)          # at once: a reader never sees half a file
+
+    def start(self):
+        """Start a try when one is due, or take over the result of one that runs in another process."""
+        if (LIMITS_ON and LIMITS_MAY_ASK and (self.due(self.kept) or self.kept["error"] == LIMITS_PENDING)
+                and not (self.thread and self.thread.is_alive())):
+            self.thread = threading.Thread(target=self.one_try, daemon=True)
+            self.thread.start()
+
+    def one_try(self):
+        k = dict(self.kept)
+        try:
+            lock = os.open(LIMITS_FILE + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                k = self.load()
+                if self.due(k):                  # else another process tried meanwhile: take over what it found
+                    k.update(tried_at=time.time(), error=LIMITS_PENDING)
+                    self.save(k)                 # before the request: a crash here does not ask again at once
+                    try:
+                        k["rows"], k["read_at"] = self.read()
+                        k["error"] = None
+                    except LimitsError as e:
+                        k["error"] = str(e)      # the last good values stay, with their time
+                    self.save(k)
+            finally:
+                os.close(lock)                   # frees the lock
+        except Exception as e:                   # also a full disk or no right to write: never stops the meter
+            k.update(tried_at=time.time(), error="could not be read or kept (%s)" % type(e).__name__)
+        self.kept = k
+
+    @staticmethod
+    def read():
+        rows, t = claude_code_copy()
+        if rows and time.time() - t < LIMITS_EVERY:
+            return rows, t
+        asked = ask_claude_code()
+        rows, t = claude_code_copy()             # Claude Code may answer from its copy: then the copy's time is true
+        return asked, (t if rows == asked else time.time())
+
+    def state(self):
+        """For the JSON line. Times are local; passed: that limit was reset after the values were read."""
+        if not (LIMITS_ON and LIMITS_MAY_ASK):
+            return dict(on=False, read_at=None, age_minutes=None, error=None, rows=[])
+        k, now = self.kept, time.time()
+        loc = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+        return dict(on=True, read_at=loc(k["read_at"]) if k["rows"] else None,
+                    age_minutes=max(0, int((now - k["read_at"]) / 60)) if k["rows"] else None, error=k["error"],
+                    rows=[dict(kind=r["kind"], name=r["name"], percent=r["percent"],
+                               resets_at=None if r["resets_at"] is None else loc(round(r["resets_at"])),
+                               passed=r["resets_at"] is not None and r["resets_at"] <= now) for r in k["rows"]])
+
+
+LIMITS_MAY_ASK = bool(os.environ.get("CLAUDE_METER_CLAUDE")) or DB == os.path.join(HERE, "usage.duckdb")
+LIMITS = Limits()
+
+
 # ---------------------------------------------------------------- status line and watch (the menu bar reads these)
 
 T0 = time.time()
@@ -1090,6 +1288,7 @@ def line(st, n, ok=True, error=None):
     d.update(st)
     d.update(ok=ok, error=error, sources=sources_state())
     d["hermes_profiles"] = dict(on=HERMES_PROFILES, read=list(PROFILES_READ), not_read=dict(PROFILES_NOT_READ))
+    d["claude_limits"] = LIMITS.state()
     return d
 
 
@@ -1111,8 +1310,11 @@ def cycle(first):
 
 def run_status():
     n = now_local()
+    LIMITS.start()                               # runs beside the counting
     try:
         st, err = cycle(True)
+        if LIMITS.thread:
+            LIMITS.thread.join(LIMITS_TIMEOUT / 2)   # a slow answer is left out, the figures are printed
         print(json.dumps(line(st, n, err is None, err)), flush=True)
     except MeterError as e:
         print(json.dumps(line(EMPTY, n, False, str(e))), flush=True)
@@ -1283,10 +1485,12 @@ def run_watch(interval):
                 err = "%s: %s" % (type(e).__name__, e)
             first = False
             dsig = file_sig(DB, DB + ".wal")     # this process's own writes are not a change by another
+        LIMITS.start()                           # at most every LIMITS_EVERY seconds, in its own thread
         d = line(good or EMPTY, n, err is None, err)
         if good and not fresh:
             d["hours_left"] = hours_left_at(good["week_end"], n)   # in Python: no duckdb start
-        key = json.dumps({k: v for k, v in d.items() if k not in SKIP}, sort_keys=True)
+        key = json.dumps(dict({k: v for k, v in d.items() if k not in SKIP},
+                              claude_limits=dict(d["claude_limits"], age_minutes=None)), sort_keys=True)
         if key != last_key or time.time() - last_print >= 60:
             emit(d)
             last_key, last_print = key, time.time()

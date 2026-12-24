@@ -6,6 +6,10 @@ usage.duckdb
 *.wal
 *.tmp
 
+# The last good Claude limits (percent and reset times) and the lock of their reading
+usage_limits.json
+usage_limits.json.lock
+
 # Each user's own settings (the repository ships settings.example.json; install.sh copies it)
 settings.json
 

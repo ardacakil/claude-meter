@@ -24,6 +24,11 @@ The text look, and the dropdown, look like this (all figures made up):
              Main sessions $60.00
              Subagents $60.00
              ---
+             Week 43% · resets Thu 06:00  >   (Claude subscription limits, section 3; a submenu)
+                 Claude limit, session (5 hours): 16% used, resets Thu 01:20
+                 Claude limit, week, all models: 43% used, resets Thu 06:00
+                 Claude limit, week, Fable: 19% used, resets Thu 06:00
+             ---
              By model  >           (opens a submenu with these lines)
                  Claude Code, subagents, claude-opus-5-5: $50.00
                  Claude Code, main, claude-fable-5-2: $30.00
@@ -79,10 +84,19 @@ The counter moves once per finished response, not per token: neither source reco
 ## 3. Privacy
 
 - It reads two local sources and changes neither. The transcripts are opened for reading only. `state.db` and each profile's `state.db` are opened in SQLite's read-only mode (`mode=ro`).
-- It makes no network requests and sends nothing anywhere. All its results stay in `usage.duckdb` in the project folder.
+- The counting makes no network requests and sends nothing anywhere. All its results stay in `usage.duckdb` in the project folder. The one thing that causes a request is the line with the Claude subscription limits, described next; `"claude_limits": false` in `settings.json` switches it off.
 - The Linux front end (`linux/claude-meter-linux.py`) and the Linux install check (`linux/install_linux.sh`) make no network request either. The status file of the background counter, `status.json`, stays in the project folder.
 - SwiftBar, the menu bar app that shows the item, is a separate program with its own updater. That updater is SwiftBar's, not part of this project.
 - One detail: when SQLite reads `state.db` in read-only mode while Hermes is writing to it, it opens the helper files `state.db-shm` and `state.db-wal` for reading and writing. That is how SQLite reads a database in write-ahead mode. The data file itself is opened read-only.
+
+**The Claude subscription limits** (`Week 43% · resets Thu 06:00` and its submenu) are the numbers of Claude Code's own `/usage` screen: percent used and reset time of the 5 hour session, of the week, and of a week per model where there is one. They are separate from the dollar figures, and their week is Anthropic's, not the meter's.
+
+- Where they come from: first the copy Claude Code keeps in `~/.claude.json` (key `cachedUsageUtilization`), when it is less than 5 minutes old. Otherwise the meter starts the installed program `claude` without a prompt and asks it for its usage (the control request `get_usage`).
+- What is sent: Claude Code then makes its own usage request to Anthropic, with the login it already has, the same as when you open `/usage`. The meter opens no connection itself, never reads the login, and sends no prompt, transcript, figure or project name. No message goes to a model.
+- How often: at most once every 5 minutes for all running parts of the meter together, also after a failure. With `--db` on another database it never asks.
+- What is kept: percent, name and reset time of each limit, two times and the last error, in `usage_limits.json` in the project folder. Claude Code may renew its own copy in `~/.claude.json` when asked.
+- When it fails, the last good values stay, with their age once they are 10 minutes old and the reason in the submenu. With no values there is one grey line with the reason. The dollar figures do not wait for it.
+- `get_usage` is not a documented command of Claude Code, so a later version may change it.
 
 ## 4. Requirements and install (macOS)
 
@@ -119,6 +133,7 @@ If you want it after every restart, switch on SwiftBar's start at login. Keep `p
 | `claude_code_folder` | `"~/.claude/projects"` | Where the Claude Code transcripts are |
 | `hermes_db` | `"~/.hermes/state.db"` | Where the main Hermes database is |
 | `hermes_profiles` | `true` | Also count every Hermes profile database, `profiles/<name>/state.db` in the folder of `hermes_db`. Only `false` switches them off: they are then not read, and their past rows are left out of every total until it is `true` again |
+| `claude_limits` | `true` | Show the Claude subscription limits (section 3). Only `false` switches them off: then nothing is asked |
 | `duckdb_path` | `""` (search as above) | The `duckdb` program to use |
 
 A missing key means its default. The plugin reads `look` and `interval`; `usage_check.py` reads the others itself (another file: `--settings PATH` or `CLAUDE_METER_SETTINGS`). The command line options `--root` and `--hermes-db` win over the file.
@@ -236,7 +251,9 @@ check 1 as of 2027-01-01 12:00:00: week from 2027-01-01 06:00
  "hermes_cache_write_note": "Hermes cache writes: Claude models at the 1 hour price, OpenAI models at the 30 minute price",
  "last_check": {"check_id": 1, "cutoff_at": "2027-01-01 11:30:00", "usd_week": 90.0, "agrees_with_hours": true},
  "ok": true, "error": null,
- "sources": {"claude_code": {"on": true, "found": true}, "hermes": {"on": true, "found": true}}}
+ "sources": {"claude_code": {"on": true, "found": true}, "hermes": {"on": true, "found": true}},
+ "claude_limits": {"on": true, "read_at": "2027-01-01 11:58:00", "age_minutes": 2, "error": null,
+   "rows": [{"kind": "weekly_all", "name": "week, all models", "percent": 43, "resets_at": "2027-01-07 06:00:00", "passed": false}]}}
 ```
 
 | Field | Meaning |
@@ -265,6 +282,7 @@ check 1 as of 2027-01-01 12:00:00: week from 2027-01-01 06:00
 | `ok` | False when the refresh or the reading failed |
 | `error` | The reason when something failed, else `null` |
 | `sources` | Per source: `on` (switched on in `settings.json`) and `found` (its folder or file exists on this Mac). A source switched off has `null` in its `usd_` field |
+| `claude_limits` | The Claude subscription limits (section 3): `on`, `read_at`, `age_minutes`, `error` (why the last try failed) and `rows`. `passed` is true when that limit was reset after the values were read |
 
 When nothing could be read, every figure field is `null`, `ok` is `false`, and `error` says why. When Hermes alone could not be read, the figures are there, `ok` is `false`, and `error` starts with "Hermes not read".
 
@@ -332,7 +350,7 @@ Saved as `week_dollars.py` and run from the project folder with `python3 week_do
 - Totals: the views in `VIEWS_BODY` (`weeks`, `current_week`) have one column per source (`usd_claude_code`, `usd_hermes`); the total `usd` already includes every source. A new per-source column also needs `status()`, the `EMPTY` list, the `sources` setting, and the dropdown lines in the plugin.
 - Watching: `run_watch()` refreshes only when it sees a change. Add a look at the new source (as `file_sig()` for `state.db`), or its new usage waits for another change.
 - Checks: `check()` would need to take the new source into account too.
-- Keep the rules in section 13: read-only, no network.
+- Keep the rules in section 13: read-only, no network requests of its own.
 
 **Another model.** Add a row to `prices.csv` with the prices from the provider's page and the date. For a Hermes model, also add a row to `model_names.csv` that maps Hermes's name to the `price_key`. No code change is needed.
 
@@ -457,7 +475,7 @@ Every command takes `--db`, `--root`, `--hermes-db`, `--prices`, `--model-names`
 ## 13. Contributing
 
 - Never write to the two sources. `~/.claude` and `~/.hermes` are read-only; open `state.db` in read-only mode only.
-- No network requests. The meter sends nothing about its user anywhere.
+- The meter opens no network connection and sends nothing about its user anywhere. The one request it causes is Claude Code's own usage request (section 3), at most once in 5 minutes; add no other.
 - No prices from memory. Prices come only from `prices.csv`, read from the provider's own page, with the date and the page noted. A model without a price keeps empty dollars.
 - Count each Claude Code response once, by message id. Never estimate tokens from text length.
 - Tests run on copies and made-up data in a temporary folder, never on the real database or sources. Back up `usage.duckdb` before changing its tables.
